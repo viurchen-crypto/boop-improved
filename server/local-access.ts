@@ -128,6 +128,9 @@ export function isPublicServerRequest(request: RequestLike): boolean {
   return (
     (request.method === "GET" && normalizedPath === "/health") ||
     (request.method === "POST" && normalizedPath === "/sendblue/webhook") ||
-    (request.method === "POST" && normalizedPath === "/composio/webhook")
+    (request.method === "POST" && normalizedPath === "/composio/webhook") ||
+    // Location pings from the user's phone shortcut; the route itself is
+    // gated by the BOOP_LOCATION_SECRET shared-secret header.
+    (request.method === "POST" && normalizedPath === "/context/location")
   );
 }

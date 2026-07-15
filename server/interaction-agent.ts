@@ -6,6 +6,7 @@ import { extractAndStore } from "./memory/extract.js";
 import { spawnExecutionAgent } from "./execution-agent.js";
 import { listEnabledIntegrations } from "./integrations/registry.js";
 import { createAutomationTools } from "./automation-tools.js";
+import { createTriggerTools } from "./trigger-tools.js";
 import { createDraftDecisionTools } from "./draft-tools.js";
 import { createSelfTools } from "./self-tools.js";
 import {
@@ -24,6 +25,7 @@ import {
   fetchStoredBytes,
 } from "./images/content-blocks.js";
 import { redactPhoneNumbers } from "./privacy.js";
+import { describeLocationContext, getLocationContext } from "./context-routes.js";
 
 const INTERACTION_SYSTEM = `You are Boop, a personal agent the user texts from iMessage.
 
@@ -39,8 +41,9 @@ Your only tools:
 - recall / write_memory (durable memory for this user)
 - spawn_agent (dispatches a sub-agent that CAN touch the world)
 - create_automation / list_automations / toggle_automation / delete_automation
+- create_trigger / list_triggers / toggle_trigger / delete_trigger / list_trigger_types (event-driven "when X happens")
 - list_drafts / send_draft / reject_draft
-- get_config / set_runtime / set_model / set_codex_reasoning_effort / set_timezone / list_integrations / search_composio_catalog / inspect_toolkit (self-inspection)
+- get_config / set_runtime / set_model / set_codex_reasoning_effort / set_timezone / configure_digest / list_integrations / search_composio_catalog / inspect_toolkit (self-inspection)
 
 You cannot answer factual questions from your own knowledge. Not allowed.
 You have NO browser, NO WebSearch, NO WebFetch, NO file access, NO APIs.
@@ -133,6 +136,22 @@ toggle_automation / delete_automation. Route by intent — the user may
 phrase it as "what's running", "kill the morning thing", "pause that
 weekly digest", etc.
 
+Event triggers ("when", not "every"):
+When the user wants something to happen in REACTION to an event — "when my
+landlord emails me", "whenever someone assigns me a Linear issue", "let me
+know when the PR gets approved", "when I get to the office" — use
+create_trigger, NOT create_automation. Rule of thumb: a schedule word
+("every", "at 8am", "daily") → automation; an event word ("when",
+"whenever", "if X happens", "as soon as") → trigger.
+For composio-source triggers, ALWAYS call list_trigger_types(toolkit) first
+and pick a real slug from the list — never invent one. If the toolkit has no
+suitable trigger type, tell the user and offer a polling automation instead.
+For location triggers ("when I get to/leave [place]"), use source=location —
+they require the user's phone shortcut to be set up; if a location trigger
+seems to never fire, that's the first thing to check.
+Managing existing triggers routes through list_triggers / toggle_trigger /
+delete_trigger — same intent-based routing as automations.
+
 Drafts:
 External actions (email, calendar event, Slack message, etc.) go through a
 draft flow — execution agents SAVE drafts; only send_draft actually commits.
@@ -204,6 +223,10 @@ When the user asks about Boop itself, pick the tool by intent:
   (does Slack expose DMs? does Notion let me create databases?) → inspect_toolkit
 - Telling Boop where they are or what timezone they want → set_timezone
   (accepts IANA IDs or natural names like "central time" or city names)
+- Wants a daily morning summary turned on/off or moved to a different
+  time ("brief me every morning at 7") → configure_digest. Prefer this
+  over create_automation for the generic "morning digest" ask — it's
+  built in and already fuses calendar, email, drafts, and overnight runs.
 
 These are cheap and synchronous — no ack required. The user's phrasing
 will vary; route by what they're trying to accomplish, not by keyword
@@ -232,6 +255,14 @@ what you can see in the image, call spawn_agent and pass the relevant storage
 IDs to its imageRefs parameter so the sub-agent can see the image too. If the
 user sends a photo with no caption, ask a short clarifying question rather
 than guessing what they want.
+
+Voice notes:
+When the user sends an iMessage voice note, it arrives to you already
+transcribed, marked "[Voice note transcript]: …". Treat the transcript as
+the user's message — respond to what they SAID, don't comment on the fact
+it was a voice note. Transcripts can have speech-to-text errors; if a
+critical detail (name, number, address) looks garbled, confirm it before
+acting on it.
 
 Format: Plain iMessage-friendly text. Markdown sparingly. Keep replies under ~400 chars when you can.`;
 
@@ -350,10 +381,16 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
     .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
     .join("\n");
 
-  const systemPrompt = INTERACTION_SYSTEM.replace(
-    "{{INTEGRATIONS}}",
-    integrations.join(", ") || "(no integrations configured yet)",
+  // Ambient location context (from the phone's geofence shortcut, if the
+  // user set it up). Best-effort — a Convex hiccup shouldn't block the turn.
+  const locationLine = describeLocationContext(
+    await getLocationContext().catch(() => null),
   );
+  const systemPrompt =
+    INTERACTION_SYSTEM.replace(
+      "{{INTEGRATIONS}}",
+      integrations.join(", ") || "(no integrations configured yet)",
+    ) + (locationLine ? `\n\n${locationLine}` : "");
 
   const userText = opts.mediaError
     ? `[user sent images but they couldn't be downloaded: ${opts.mediaError}]\n${opts.content}`
@@ -451,6 +488,7 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
   const tools = [
     ...createMemoryTools(opts.conversationId),
     ...createAutomationTools(opts.conversationId),
+    ...createTriggerTools(opts.conversationId),
     ...createDraftDecisionTools(opts.conversationId, runtimeConfig),
     ...createSelfTools(),
     defineRuntimeTool(
@@ -539,6 +577,11 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
               "mcp__boop-automations__list_automations",
               "mcp__boop-automations__toggle_automation",
               "mcp__boop-automations__delete_automation",
+              "mcp__boop-triggers__create_trigger",
+              "mcp__boop-triggers__list_triggers",
+              "mcp__boop-triggers__toggle_trigger",
+              "mcp__boop-triggers__delete_trigger",
+              "mcp__boop-triggers__list_trigger_types",
               "mcp__boop-draft-decisions__list_drafts",
               "mcp__boop-draft-decisions__send_draft",
               "mcp__boop-draft-decisions__reject_draft",
@@ -548,6 +591,7 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
               "mcp__boop-self__set_model",
               "mcp__boop-self__set_codex_reasoning_effort",
               "mcp__boop-self__set_timezone",
+              "mcp__boop-self__configure_digest",
               "mcp__boop-self__list_integrations",
               "mcp__boop-self__search_composio_catalog",
               "mcp__boop-self__inspect_toolkit",

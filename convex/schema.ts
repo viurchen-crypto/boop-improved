@@ -177,6 +177,58 @@ export default defineSchema({
     .index("by_automation_id", ["automationId"])
     .index("by_enabled", ["enabled"]),
 
+  // Event-driven counterpart to `automations`. A trigger fires when an
+  // external event arrives (a Composio toolkit trigger via webhook, or a
+  // location event posted by the user's phone) instead of on a cron tick.
+  triggers: defineTable({
+    triggerId: v.string(),
+    name: v.string(),
+    // What the sub-agent should do when the event fires.
+    task: v.string(),
+    integrations: v.array(v.string()),
+    source: v.union(v.literal("composio"), v.literal("location")),
+    // composio-source: toolkit slug (e.g. "gmail") + trigger type slug
+    // (e.g. "GMAIL_NEW_GMAIL_MESSAGE").
+    toolkit: v.optional(v.string()),
+    triggerSlug: v.optional(v.string()),
+    // location-source: named place (e.g. "office") + "arrived" | "left".
+    place: v.optional(v.string()),
+    locationEvent: v.optional(v.union(v.literal("arrived"), v.literal("left"))),
+    // Optional natural-language condition the sub-agent evaluates against
+    // the event payload before acting (e.g. "only if the sender is my
+    // landlord"). When unmet the run is suppressed, not surfaced.
+    filter: v.optional(v.string()),
+    enabled: v.boolean(),
+    conversationId: v.optional(v.string()),
+    notifyConversationId: v.optional(v.string()),
+    lastFiredAt: v.optional(v.number()),
+    createdAt: v.number(),
+  })
+    .index("by_trigger_id", ["triggerId"])
+    .index("by_enabled", ["enabled"])
+    .index("by_source", ["source"]),
+
+  triggerRuns: defineTable({
+    runId: v.string(),
+    triggerId: v.string(),
+    status: v.union(
+      v.literal("running"),
+      v.literal("completed"),
+      // The sub-agent decided the filter condition wasn't met.
+      v.literal("skipped"),
+      v.literal("failed"),
+    ),
+    // Compact JSON excerpt of the event that fired this run.
+    event: v.optional(v.string()),
+    result: v.optional(v.string()),
+    error: v.optional(v.string()),
+    agentId: v.optional(v.string()),
+    startedAt: v.number(),
+    completedAt: v.optional(v.number()),
+  })
+    .index("by_trigger", ["triggerId"])
+    .index("by_run_id", ["runId"]),
+
   sendblueDedup: defineTable({
     handle: v.string(),
     claimedAt: v.number(),

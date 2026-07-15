@@ -4,6 +4,7 @@ import { convex } from "./convex-client.js";
 import { handleUserMessage } from "./interaction-agent.js";
 import { broadcast } from "./broadcast.js";
 import { validateImageHeader, MAX_IMAGE_BYTES, type ImageMediaType } from "./images/mime.js";
+import { looksLikeAudio, transcribeAudio, MAX_AUDIO_BYTES } from "./audio/stt.js";
 import { redactContactHandle, redactPhoneNumbers } from "./privacy.js";
 import { maybeHandleScriptedDemoReply } from "./scripted-demo-replies.js";
 import { verifySendblueWebhookSecret } from "./sendblue-webhook-auth.js";
@@ -143,36 +144,22 @@ export function startTypingLoop(toNumber: string): () => void {
 
 type IngestedImage = { storageId: string; mediaType: ImageMediaType };
 
-export async function ingestSendblueImage(
-  url: string,
-): Promise<{ ok: true; image: IngestedImage } | { ok: false; reason: string }> {
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      method: "GET",
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch (err) {
-    return { ok: false, reason: `download failed: ${String(err)}` };
-  }
-  if (!res.ok) {
-    return { ok: false, reason: `download failed: HTTP ${res.status}` };
-  }
-  const lenHeader = res.headers.get("content-length");
-  const contentLength = lenHeader ? Number(lenHeader) : undefined;
-  const check = validateImageHeader({
-    contentType: res.headers.get("content-type") ?? undefined,
-    contentLength,
-  });
-  if (!check.ok) {
-    res.body?.cancel().catch(() => undefined);
-    return { ok: false, reason: check.reason };
-  }
-  // Stream the body so we can abort early when the running total exceeds
-  // MAX_IMAGE_BYTES — content-length is often absent on CDN/redirect
-  // responses, and `await res.arrayBuffer()` would otherwise buffer the
-  // entire payload before any cap check fires.
-  let buf: ArrayBuffer;
+// One inbound attachment, resolved: images upload to Convex storage for the
+// multimodal prompt path; audio (voice notes) transcribes via the STT
+// endpoint; anything else surfaces as a readable error note for the agent.
+export type IngestedMedia =
+  | { kind: "image"; image: IngestedImage }
+  | { kind: "audio"; transcript: string }
+  | { kind: "error"; reason: string };
+
+// Stream the body so we can abort early when the running total exceeds the
+// cap — content-length is often absent on CDN/redirect responses, and
+// `await res.arrayBuffer()` would otherwise buffer the entire payload
+// before any cap check fires.
+async function readBodyCapped(
+  res: Response,
+  cap: number,
+): Promise<{ ok: true; buf: ArrayBuffer } | { ok: false; reason: string }> {
   try {
     const reader = res.body?.getReader();
     if (!reader) return { ok: false, reason: "download failed: no body" };
@@ -182,41 +169,80 @@ export async function ingestSendblueImage(
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > MAX_IMAGE_BYTES) {
+      if (total > cap) {
         await reader.cancel().catch(() => undefined);
-        return {
-          ok: false,
-          reason: `image too large: >${MAX_IMAGE_BYTES} bytes`,
-        };
+        return { ok: false, reason: `attachment too large: >${cap} bytes` };
       }
       chunks.push(value);
     }
-    buf = new ArrayBuffer(total);
+    const buf = new ArrayBuffer(total);
     const view = new Uint8Array(buf);
     let offset = 0;
     for (const c of chunks) {
       view.set(c, offset);
       offset += c.byteLength;
     }
+    return { ok: true, buf };
   } catch (err) {
     return { ok: false, reason: `download failed: ${String(err)}` };
   }
+}
+
+export async function ingestSendblueMedia(url: string): Promise<IngestedMedia> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "GET",
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (err) {
+    return { kind: "error", reason: `download failed: ${String(err)}` };
+  }
+  if (!res.ok) {
+    return { kind: "error", reason: `download failed: HTTP ${res.status}` };
+  }
+  const contentType = res.headers.get("content-type") ?? undefined;
+
+  // Voice notes / audio attachments → transcript.
+  if (looksLikeAudio(contentType, url)) {
+    const body = await readBodyCapped(res, MAX_AUDIO_BYTES);
+    if (!body.ok) return { kind: "error", reason: body.reason };
+    const result = await transcribeAudio(Buffer.from(body.buf), url, contentType);
+    if (!result.ok) return { kind: "error", reason: `voice note: ${result.reason}` };
+    return { kind: "audio", transcript: result.text };
+  }
+
+  // Images → Convex storage for the multimodal prompt path.
+  const lenHeader = res.headers.get("content-length");
+  const contentLength = lenHeader ? Number(lenHeader) : undefined;
+  const check = validateImageHeader({ contentType, contentLength });
+  if (!check.ok) {
+    res.body?.cancel().catch(() => undefined);
+    // Not an image and not audio — a PDF, contact card, video, etc. Give
+    // the agent a truthful note instead of a silent drop.
+    return {
+      kind: "error",
+      reason: `unsupported attachment (${contentType ?? "unknown type"}) — Boop can currently view images and transcribe voice notes only`,
+    };
+  }
+  const body = await readBodyCapped(res, MAX_IMAGE_BYTES);
+  if (!body.ok) return { kind: "error", reason: body.reason };
 
   try {
     const uploadUrl = await convex.mutation(api.messages.generateUploadUrl, {});
     const upload = await fetch(uploadUrl, {
       method: "POST",
       headers: { "Content-Type": check.mediaType },
-      body: buf,
+      body: body.buf,
       signal: AbortSignal.timeout(10_000),
     });
     if (!upload.ok) {
-      return { ok: false, reason: `upload failed: HTTP ${upload.status}` };
+      return { kind: "error", reason: `upload failed: HTTP ${upload.status}` };
     }
     const { storageId } = (await upload.json()) as { storageId: string };
-    return { ok: true, image: { storageId, mediaType: check.mediaType } };
+    return { kind: "image", image: { storageId, mediaType: check.mediaType } };
   } catch (err) {
-    return { ok: false, reason: `upload failed: ${String(err)}` };
+    return { kind: "error", reason: `upload failed: ${String(err)}` };
   }
 }
 
@@ -247,17 +273,27 @@ export function createSendblueRouter(): express.Router {
       }
     }
 
-    const ingestResults = await Promise.all(rawUrls.map(ingestSendblueImage));
+    const ingestResults = await Promise.all(rawUrls.map(ingestSendblueMedia));
     const ingested: IngestedImage[] = [];
+    const transcripts: string[] = [];
     const ingestErrors: string[] = [];
     for (const r of ingestResults) {
-      if (r.ok) ingested.push(r.image);
+      if (r.kind === "image") ingested.push(r.image);
+      else if (r.kind === "audio") transcripts.push(r.transcript);
       else ingestErrors.push(r.reason);
     }
 
     const conversationId = `sms:${from_number}`;
     const turnTag = Math.random().toString(36).slice(2, 8);
-    const textForLog = typeof content === "string" ? content : "";
+    const typedText = typeof content === "string" ? content : "";
+    // Voice-note transcripts ride along as message text so the dispatcher,
+    // history, and memory extraction all see what the user actually said.
+    const textForLog = [
+      typedText,
+      ...transcripts.map((t) => `[Voice note transcript]: ${t}`),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     const safeTextForLog = redactPhoneNumbers(textForLog);
     const preview = safeTextForLog.length > 100 ? safeTextForLog.slice(0, 100) + "…" : safeTextForLog;
     console.log(`[turn ${turnTag}] ← ${redactContactHandle(from_number)}: ${JSON.stringify(preview)}`);

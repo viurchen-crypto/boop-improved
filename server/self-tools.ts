@@ -80,6 +80,45 @@ export function createSelfTools(): RuntimeTool[] {
     ),
     defineRuntimeTool(
       NAMESPACE,
+      "configure_digest",
+      `Turn the daily digest on/off and set its delivery time. The digest is one morning iMessage fusing today's calendar/inbox highlights, drafts waiting on a decision, and results from overnight automations/triggers. Use when the user asks for a "daily digest", "morning summary", "brief me every morning", or wants to change/stop it. Time is user-local 24h "HH:MM".`,
+      {
+        enabled: z.boolean().describe("true to turn the daily digest on, false to stop it."),
+        time: z
+          .string()
+          .optional()
+          .describe('Delivery time, user-local 24h "HH:MM" (e.g. "08:00"). Kept unchanged if omitted.'),
+      },
+      async ({ enabled, time }) => {
+        const { normalizeDigestTime, DIGEST_ENABLED_KEY, DIGEST_TIME_KEY, getDigestSettings } =
+          await import("./digest.js");
+        let normalized: string | undefined;
+        if (time !== undefined) {
+          const t = normalizeDigestTime(time);
+          if (!t) {
+            return runtimeText(`"${time}" isn't a valid time — use 24h "HH:MM" like "08:00" or "18:30".`, false);
+          }
+          normalized = t;
+        }
+        const { convex } = await import("./convex-client.js");
+        const { api } = await import("../convex/_generated/api.js");
+        await convex.mutation(api.settings.set, {
+          key: DIGEST_ENABLED_KEY,
+          value: enabled ? "true" : "false",
+        });
+        if (normalized) {
+          await convex.mutation(api.settings.set, { key: DIGEST_TIME_KEY, value: normalized });
+        }
+        const now = await getDigestSettings();
+        return runtimeText(
+          now.enabled
+            ? `Daily digest is ON, delivering around ${now.time} (user-local).`
+            : `Daily digest is OFF.`,
+        );
+      },
+    ),
+    defineRuntimeTool(
+      NAMESPACE,
       "set_timezone",
       `Save the user's timezone so Boop can reason about deadlines, "today", "9am tomorrow", and other local-time references correctly. Accepts an IANA timezone ID (e.g. "America/Chicago", "Europe/London") or a friendly alias ("central", "PT", "Dallas", "Tokyo", "UTC", etc.).
 

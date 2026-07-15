@@ -11,6 +11,7 @@ import { startCleanupLoop } from "./memory/clean.js";
 import { startAutomationLoop } from "./automations.js";
 import { startHeartbeatLoop } from "./heartbeat.js";
 import { startConsolidationLoop } from "./consolidation.js";
+import { startDigestLoop, runDigest } from "./digest.js";
 import { cancelAgent, retryAgent } from "./execution-agent.js";
 import { createComposioRouter } from "./composio-routes.js";
 import { ensureProactiveWatcher } from "./proactive-email.js";
@@ -20,6 +21,7 @@ import { createBrowserRouter } from "./browser-routes.js";
 import { createAppleRouter } from "./apple-routes.js";
 import { closeLocalBrowser } from "./browser/launcher.js";
 import { createChangelogRouter } from "./changelog.js";
+import { createContextRouter } from "./context-routes.js";
 import {
   getRuntimeConfig,
   resolveModelInput,
@@ -38,6 +40,7 @@ async function main() {
   startAutomationLoop();
   startHeartbeatLoop();
   startConsolidationLoop();
+  startDigestLoop();
   startImageCleanup();
   // No-op when a paid embedding key is set; otherwise downloads/loads the
   // local BGE-large model in the background so the first user-facing
@@ -139,6 +142,7 @@ async function main() {
   app.use("/browser", createBrowserRouter());
   app.use("/apple", createAppleRouter());
   app.use("/changelog", createChangelogRouter());
+  app.use("/context", createContextRouter());
 
   app.post("/agents/:id/cancel", (req, res) => {
     const ok = cancelAgent(req.params.id);
@@ -156,6 +160,13 @@ async function main() {
     } catch (err) {
       res.status(500).json({ error: String(err) });
     }
+  });
+
+  // Fire a digest immediately (debug dashboard / curl). Fire-and-forget so
+  // the HTTP request returns before the agent finishes.
+  app.post("/digest/run", (_req, res) => {
+    runDigest("manual").catch((err) => console.error("[digest] manual run failed", err));
+    res.json({ ok: true, triggered: "manual" });
   });
 
   app.post("/agents/:id/retry", async (req, res) => {

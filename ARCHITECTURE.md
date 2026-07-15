@@ -191,6 +191,33 @@ Security model:
 
 ---
 
+### 10. Event triggers — `server/triggers.ts` + `server/trigger-tools.ts`
+
+The event-driven counterpart to automations: "when X happens" instead of "every [time]".
+
+Two event sources feed one firing engine:
+
+- **Composio events** — any toolkit trigger type (Gmail new message, GitHub PR events, Linear issue assigned, …). The dispatcher's `create_trigger` tool provisions the Composio-side trigger instance (`ensureTrigger`) on every active connection of the toolkit, and the already-verified `/composio/webhook` route dispatches each event to `handleComposioTriggerEvent`, deduped by delivery id. `list_trigger_types(toolkit)` gives the model real slugs so it never guesses.
+- **Location events** — `POST /context/location` (see §12).
+
+Firing = the same `spawnExecutionAgent` path automations use, with the event payload (truncated JSON) embedded in the task. Optional natural-language `filter` conditions ("only if the sender is my landlord") are checked by the sub-agent first; when unmet it replies with the `NO_ACTION` sentinel and the run is recorded as `skipped` with no iMessage sent. Runs land in `triggerRuns`; results notify via Sendblue like automation runs.
+
+The hardcoded Gmail proactive watcher (§ Proactive email) coexists: it's an opinionated classifier over all inbound email, while triggers fire only on events the user explicitly subscribed to.
+
+### 11. Voice notes — `server/audio/stt.ts`
+
+Neither agent runtime accepts audio and subscription auth includes no transcription API, so STT is a separate client for any OpenAI-compatible `/audio/transcriptions` endpoint. Defaults target Mistral's hosted Voxtral (`VOXTRAL_API_KEY`); a self-hosted front works via `VOXTRAL_BASE_URL` alone. In the Sendblue webhook, attachments that look like audio (content-type or URL extension) are downloaded (25 MB cap), transcoded from `.caf`/`.amr` through ffmpeg when available, transcribed, and appended to the message text as `[Voice note transcript]: …` — so the dispatcher, history, and memory extraction all see what the user said. Attachments that are neither image nor audio surface as a truthful "can't view this yet" note instead of a silent drop.
+
+### 12. Location context — `server/context-routes.ts`
+
+An iOS Shortcut automation ("When I arrive at / leave [place]" → Get Contents of URL) POSTs `{place, event}` to `/context/location` with an `x-boop-secret` header (`BOOP_LOCATION_SECRET`; endpoint disabled while unset, timing-safe compare). The latest transition is stored in `settings` as `location_context`, injected into the dispatcher's system prompt while fresh (<12 h), and fired through the trigger engine for location-source triggers.
+
+### 13. Daily digest — `server/digest.ts`
+
+Opt-in single morning boop. A 60-second loop checks `digest_enabled` / `digest_time` (user-local, 24 h) against the user's timezone and runs at most once per local date (the date slot is claimed before spawning so a slow agent can't double-send). The digest agent fuses: today's calendar + inbox highlights (only when those integrations are connected), pending drafts awaiting a decision, and the last 24 h of automation/trigger runs — shaped by the user's stored preference memories, which is the feedback loop: replying "less email stuff" becomes a preference memory that the next digest respects. Configured conversationally via the dispatcher's `configure_digest` tool; `POST /digest/run` fires one manually.
+
+---
+
 ## Data model (Convex)
 
 Seven tables. Read `convex/schema.ts` for the exact shape.
@@ -204,6 +231,8 @@ Seven tables. Read `convex/schema.ts` for the exact shape.
 | `agentLogs` | Per-agent audit trail | agentId, logType, toolName, accounts, content |
 | `automations` | Scheduled recurring tasks | automationId, schedule, task, integrations, enabled, nextRunAt |
 | `automationRuns` | One row per automation run | runId, automationId, status, result, agentId |
+| `triggers` | Event-driven tasks ("when X happens") | triggerId, source, toolkit, triggerSlug, place, filter, task, enabled |
+| `triggerRuns` | One row per trigger firing | runId, triggerId, status (incl. `skipped`), event, result, agentId |
 | `drafts` | Staged external actions | draftId, kind, summary, payload, status |
 | `consolidationRuns` | History of consolidation passes | runId, proposalsCount, mergedCount, prunedCount |
 | `sendblueDedup` | Webhook dedup by `message_handle` | handle, claimedAt |

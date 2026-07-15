@@ -712,6 +712,30 @@ function withConnectedAccountSchema(schema: unknown, activeCount: number): Recor
 // `triggers.create` is described as upsert in Composio docs — calling it again
 // for the same (slug, connected_account_id) pair is a no-op or re-enables a
 // disabled instance. Returns the trigger ID for diagnostics.
+// List the trigger types a toolkit exposes (slug + human description), so
+// the dispatcher can pick the right slug when the user says "when I get an
+// email from…" / "when someone assigns me an issue…".
+export async function listTriggerTypesForToolkit(
+  toolkitSlug: string,
+): Promise<Array<{ slug: string; name: string; description: string }>> {
+  const composio = getComposio();
+  if (!composio) return [];
+  try {
+    const resp = await composio.triggers.listTypes({
+      toolkits: [toolkitSlug],
+      limit: 100,
+    });
+    return (resp.items ?? []).map((t) => ({
+      slug: t.slug,
+      name: t.name,
+      description: t.description,
+    }));
+  } catch (err) {
+    console.warn(`[composio] listTriggerTypesForToolkit failed for ${toolkitSlug}`, err);
+    return [];
+  }
+}
+
 export async function ensureTrigger(
   triggerSlug: string,
   connectedAccountId: string,

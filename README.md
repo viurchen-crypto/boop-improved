@@ -2,6 +2,21 @@
   <img src="assets/boop.gif" alt="Boop" width="220" />
 </p>
 
+# Boop Improved
+
+This is a fork of [boop-agent](https://github.com/raroque/boop-agent) by Chris Raroque, and I want to be clear from the start that the credit for the architecture belongs to him. The dispatcher and sub-agent design, the tiered memory, the draft-and-send safety flow — all of that is his work, and it holds up very well. What this fork does is build on that base with a set of features that push the agent from scheduled to genuinely reactive. In my view the most useful addition is event triggers: instead of only running tasks on a cron ("every morning at 8"), Boop can now react when something actually happens — an email from a specific person, a new issue assignment, a PR event from any Composio toolkit — with optional plain-language filters. Also added: voice notes (iMessage voice memos get transcribed through Voxtral and treated as normal texts), a daily digest that pulls calendar, pending drafts and overnight runs into one morning message you can steer by replying, location awareness through an iOS Shortcut so triggers can fire when you arrive somewhere, and better handling of attachments the agent previously dropped without saying anything. None of this would exist without the original project, so if you find this useful, the right place to start is probably his repo and video.
+
+**Added in this fork:**
+- Event triggers — "when X happens", not just "every [time]" (any Composio toolkit event, with natural-language filters)
+- Voice note transcription (Voxtral / any OpenAI-compatible STT endpoint)
+- Opt-in daily digest with a reply-to-steer feedback loop
+- Location context + location triggers via an iOS Shortcut geofence
+- Honest handling of unsupported attachments
+
+The original README continues below.
+
+---
+
 # Boop
 
 An iMessage-based personal agent you can run with either your Claude Code subscription or your Codex / ChatGPT subscription.
@@ -50,6 +65,10 @@ Built on:
 - **Vector search** for recall with a local BGE-large fallback, or optional Voyage/OpenAI embeddings.
 - **Memory consolidation** — a daily 3-phase adversarial pipeline (proposer → adversary → judge) that merges duplicates, resolves contradictions, and prunes noise. Uses the configured runtime, with provider-specific model defaults. Runs every 24h by default, also triggerable manually via `POST /consolidate`.
 - **Automations** — the agent can schedule recurring work from a text ("every morning at 8 summarize my calendar") and push results back to iMessage.
+- **Event triggers** — the "when", not the "every": "when my landlord emails me, summarize it", "whenever someone assigns me a Linear issue, boop me". Any Composio toolkit trigger becomes a user-defined reaction, with optional natural-language filters, plus location-based triggers ("when I get to the office…") fed by an iOS Shortcut geofence.
+- **Voice notes** — iMessage voice memos are transcribed (Voxtral via Mistral's API or any OpenAI-compatible endpoint you point it at) and handled like regular texts.
+- **Daily digest** — one opt-in morning boop fusing today's calendar/inbox highlights, drafts waiting on your yes/no, and overnight automation/trigger results. Reply to steer what shows up; preferences persist via memory.
+- **Location context** — an iOS Shortcut posts named-place arrive/leave events; Boop keeps "user is at X" as ambient context and fires matching location triggers.
 - **Draft-and-send** — any external action stages a draft first; the agent only commits when the user confirms.
 - **Heartbeat + retry** — stuck agents auto-fail, debug dashboard can retry.
 - **Composio-powered integrations** — one API key unlocks 1000+ toolkits. Connect Gmail, Slack, GitHub, Linear, Notion, Drive, HubSpot, etc. with a click from the debug dashboard. Composio handles OAuth + token refresh.

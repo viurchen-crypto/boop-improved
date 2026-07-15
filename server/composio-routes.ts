@@ -15,6 +15,7 @@ import {
 import { refreshIntegrations } from "./integrations/registry.js";
 import { getStoredWebhookSecret } from "./composio-webhook.js";
 import { handleEmailEvent } from "./proactive-email.js";
+import { claimDeliveryId, handleComposioTriggerEvent } from "./triggers.js";
 
 export function createComposioRouter(): express.Router {
   const router = express.Router();
@@ -254,6 +255,13 @@ export function createComposioRouter(): express.Router {
       Promise.resolve()
         .then(() => handleEmailEvent(payload))
         .catch((err) => console.error("[composio-webhook] dispatch failed", err));
+      // User-defined event triggers get every verified event too, deduped by
+      // delivery id so a Composio double-fire doesn't spawn duplicate agents.
+      if (claimDeliveryId(id)) {
+        Promise.resolve()
+          .then(() => handleComposioTriggerEvent(payload))
+          .catch((err) => console.error("[composio-webhook] trigger dispatch failed", err));
+      }
     },
   );
 
